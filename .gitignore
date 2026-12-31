@@ -1,0 +1,10 @@
+node_modules/
+.pi/
+*.tgz
+*.zip
+*.log
+.npmrc
+.env
+.env.*
+auth.json
+.DS_Store

@@ -1,0 +1,47 @@
+{
+  "name": "pi-quota-guard",
+  "version": "0.2.0",
+  "description": "Track Codex 5-hour and weekly quota in Pi, save local checkpoints and pause for manual resume. English and 简体中文.",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "codex",
+    "quota",
+    "checkpoint",
+    "chatgpt"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sylvesterlynn/pi-quota-guard.git"
+  },
+  "bugs": "https://github.com/sylvesterlynn/pi-quota-guard/issues",
+  "homepage": "https://github.com/sylvesterlynn/pi-quota-guard#readme",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "files": [
+    "index.js",
+    "i18n.js",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "test": "node --test test.mjs",
+    "verify": "npm test && node verify-pack.mjs",
+    "prepublishOnly": "npm run verify"
+  }
+}
