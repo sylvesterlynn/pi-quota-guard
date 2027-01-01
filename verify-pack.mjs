@@ -20,6 +20,8 @@ assert.deepEqual(
   [
     'index.js',
     'i18n.js',
+    'quota.js',
+    'stats.js',
     'README.md',
     'README.zh-CN.md',
     'LICENSE',

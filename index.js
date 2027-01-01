@@ -4,11 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const WARN = 30,
-  WRAP = 20,
-  STOP = 10;
+import { parseQuota, thresholds, risk } from './quota.js';
+import { accountKey, sampleAccount } from './stats.js';
+export { parseQuota } from './quota.js';
+const level = (a) => risk(a.q, a.limits);
 const MINUTE = 60000,
   INTERVAL = 5 * MINUTE;
+const IDLE_MS = 15 * MINUTE;
+// Only uncertainty about a quota reading is recoverable without a person.
+const transient = (lock) => lock === 'readFail' || lock === 'waiting';
+const hard = (a) => !!a.d.lock && !transient(a.d.lock);
 const BASE = 'https://chatgpt.com/backend-api';
 const USAGE = BASE + '/wham/usage';
 const fields = ['goal', 'done', 'files', 'checks', 'running', 'next'];
@@ -27,32 +32,6 @@ const supported = (c) =>
   c.modelRegistry.isUsingOAuth(c.model);
 const finite = (n) => typeof n === 'number' && Number.isFinite(n);
 
-export function parseQuota(body, now = Date.now()) {
-  const r = body?.rate_limit,
-    result = {};
-  if (!r) throw Error('schema');
-  for (const w of [r.primary_window, r.secondary_window]) {
-    const sec = w?.limit_window_seconds;
-    const key = sec === 18000 ? 'five' : sec === 604800 ? 'week' : null;
-    if (!key) continue;
-    if (result[key] || !finite(w.used_percent) || w.used_percent < 0 || w.used_percent > 100)
-      throw Error('schema');
-    const reset = finite(w.reset_at)
-      ? w.reset_at * 1000
-      : finite(w.reset_after_seconds)
-        ? now + w.reset_after_seconds * 1000
-        : null;
-    if (reset !== null && (reset <= now || reset > now + (sec + 600) * 1000)) throw Error('expired');
-    result[key] = { left: Math.floor(100 - w.used_percent), reset };
-  }
-  // This guard is deliberately for Plus accounts with BOTH windows.
-  if (!result.five || !result.week) throw Error('schema');
-  result.min =
-    r.allowed === false || r.limit_reached === true ? 0 : Math.min(result.five.left, result.week.left);
-  result.at = now;
-  return result;
-}
-
 async function query(c, signal) {
   if (process.env.PI_OFFLINE === '1' || !supported(c)) throw Error('provider');
   const auth = await c.modelRegistry.getApiKeyAndHeaders(c.model);
@@ -61,10 +40,12 @@ async function query(c, signal) {
     throw Error('auth');
   const token = auth.apiKey;
   if (typeof token !== 'string' || token.split('.').length !== 3) throw Error('auth');
-  let id;
+  let id, user;
   try {
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-    id = payload['https://api.openai.com/auth']?.chatgpt_account_id;
+    const claims = payload['https://api.openai.com/auth'];
+    id = claims?.chatgpt_account_id;
+    user = claims?.chatgpt_user_id || claims?.user_id || payload.sub || '';
   } catch {
     throw Error('auth');
   }
@@ -82,7 +63,15 @@ async function query(c, signal) {
       e.until = Number.isFinite(Number(retry)) ? Date.now() + 1000 * Number(retry) : Date.parse(retry);
     throw e;
   }
-  return parseQuota(await response.json());
+  const body = await response.json();
+  const q = parseQuota(body);
+  // No raw identity or OAuth credentials in project state or analytics.
+  const key = accountKey(
+    id,
+    user,
+    typeof body.plan_type === 'string' ? body.plan_type.toLowerCase() : '',
+  );
+  return { q, key };
 }
 
 function atomic(dir, file, data) {
@@ -147,7 +136,50 @@ export default function quotaGuard(pi) {
   function format(q, detail = false) {
     if (!q) return L.unknown;
     const window = (w) => w.left + '%' + (detail && w.reset ? L.reset + time(w.reset) + L.close : '');
-    return L.five + window(q.five) + L.week + window(q.week) + (detail ? L.asOf + time(q.at) : '');
+    const prefix = q.plan ? clean(q.plan, 30) + ' | ' : '';
+    return (
+      prefix +
+      (q.five ? L.five + window(q.five) + L.week : L.weekOnly) +
+      window(q.week) +
+      (detail ? L.asOf + time(q.at) : '')
+    );
+  }
+  function limitText(a, applicable = false) {
+    return (
+      L.thresholds +
+      (applicable && !a.q?.five ? '' : ' · 5h ' + a.limits.five.join('/')) +
+      ' · ' +
+      L.weekName +
+      ' ' +
+      a.limits.week.join('/')
+    );
+  }
+  function statsText(a) {
+    if (!a.q || expired(a.q) || a.sleeping || !a.stats) return L.noStats;
+    const v = a.stats;
+    const num = (x) => (x > 0 && x < 0.005 ? '<0.01' : x.toFixed(2));
+    const perHour = (x) =>
+      x.rate === null
+        ? L.collectHour
+        : num(x.rate) + L.ppH + ' (' + Math.round(x.span / 60000) + ' min)';
+    const period = ' (' + (v.span / 3600000).toFixed(1) + ' h)';
+    const short = v.early ? ' · ' + L.early : '';
+    const rows = [
+      L.hour +
+        ' · ' +
+        (v.hour.five ? '5h ' + perHour(v.hour.five) + ' | ' : '') +
+        L.weekName +
+        ' ' +
+        perHour(v.hour.week),
+      L.day + ' · ' + (v.daily === null ? L.collectDay : num(v.daily) + L.ppD) + period + short,
+      L.eta +
+        ' · ' +
+        (v.eta ? time(v.eta) : L[v.outcome]) +
+        (v.outcome === 'resets' ? ' (' + time(a.q.week.reset) + ')' : '') +
+        short,
+    ];
+    if (v.volatile) rows.push(L.volatile);
+    return rows.join('\n');
   }
   function markdown(s) {
     const d = s.d,
@@ -200,24 +232,27 @@ export default function quotaGuard(pi) {
       lock = s.d.lock;
     const text =
       (lock ? L.pausePrefix : '') +
-      format(q) +
+      (s.sleeping ? L.sleep : format(q)) +
       (s.err ? ' · ' + s.err : '') +
-      (!lock && q?.min <= WRAP ? L.wrapFlag : '') +
+      (!s.sleeping && !lock && level(s) === 2 ? L.wrapFlag : '') +
       (lock ? ' · /qguard' : '');
-    const color = lock ? 'error' : q?.min <= WARN ? 'warning' : 'success';
+    const color = hard(s) ? 'error' : lock || s.sleeping || level(s) >= 1 ? 'warning' : 'success';
     c.ui.setStatus('qguard', c.ui.theme?.fg?.(color, text) ?? text);
   }
   function pause(s, reason) {
-    if (!s.d.lock) {
+    // A real low reading, provider restriction or manual pause takes
+    // precedence even when a failed check was the first event.
+    if (!s.d.lock || (transient(s.d.lock) && !transient(reason))) {
       s.d.lock = reason;
-      reason = lockLabel(reason);
-      record(s, L.pauseEvent + reason);
-      s.c.ui.notify(L.pausedNotice + reason + L.howResume, 'warning');
+      const label = lockLabel(reason);
+      record(s, L.pauseEvent + label + (transient(reason) && s.err ? ' · ' + s.err : ''));
+      if (!s.bad && !transient(reason)) s.c.ui.notify(L.pausedNotice + label + L.howResume, 'warning');
+      else if (!s.bad && !s.c.isIdle()) s.c.ui.notify(L.temporary + (s.err || label), 'warning');
     }
     show(s);
   }
   function expired(q) {
-    return !q || [q.five, q.week].some((w) => w.reset && w.reset <= Date.now());
+    return !q || [q.five, q.week].some((w) => w?.reset && w.reset <= Date.now());
   }
   function clear(s) {
     if (!s) return;
@@ -234,15 +269,20 @@ export default function quotaGuard(pi) {
         auth: L.auth,
         schema: L.schema,
         expired: L.expired,
+        timeout: L.timeout,
       }[e?.message] || L.network
     );
   }
   async function refresh(s, manual = false) {
     if (!s.d?.enabled || s.dead || s.bad) return;
+    s.sleeping = false;
     if (s.pending) return s.pending;
     const now = Date.now();
     if (now < s.until || now - s.tried < (manual ? 5000 : MINUTE)) {
-      if (expired(s.q) && s.tried) pause(s, 'waiting');
+      if (expired(s.q) && s.tried) {
+        s.q = null;
+        pause(s, 'waiting');
+      }
       return;
     }
     s.tried = now;
@@ -250,30 +290,39 @@ export default function quotaGuard(pi) {
     const timeout = setTimeout(() => ctrl.abort(), 12000);
     s.pending = (async () => {
       try {
-        const q = await Promise.race([
+        const { q, key } = await Promise.race([
           query(s.c, ctrl.signal),
           new Promise((_, reject) =>
             ctrl.signal.addEventListener('abort', () => reject(Error('timeout')), { once: true }),
           ),
         ]);
         if (s.dead) return;
-        const prev = s.q?.min ?? 101;
+        const prev = level(s);
+        s.stats = sampleAccount(key, q, s.stats);
         s.q = q;
         s.d.last = q;
         s.err = '';
         s.errorCode = '';
         s.fail = 0;
-        if (q.min <= STOP) pause(s, 'low');
-        else if (!s.d.lock && q.min <= WRAP && prev > WRAP) {
+        s.until = 0;
+        // Never replay blocked text or call pi.sendUserMessage here.
+        if (level(s) < 3 && transient(s.d.lock)) {
+          s.d.lock = '';
+          record(s, L.recovered);
+        }
+        if (level(s) === 3) pause(s, 'low');
+        else if (!s.d.lock && level(s) === 2 && prev !== 2) {
           record(s, L.wrapEvent);
-          s.c.ui.notify(L.wrapWarn, 'warning');
-        } else if (!s.d.lock && q.min <= WARN && prev > WARN) s.c.ui.notify(L.warning, 'warning');
+          s.c.ui.notify(L.wrapWarn + ' · ' + format(q), 'warning');
+        } else if (!s.d.lock && level(s) === 1 && prev < 1)
+          s.c.ui.notify(L.warning + ' · ' + format(q), 'warning');
         show(s);
       } catch (e) {
         if (s.dead) return;
+        if (ctrl.signal.aborted) e = Error('timeout');
         s.err = describeError(e);
         s.errorCode =
-          ['provider', 'auth', 'schema', 'expired'].includes(e?.message) ||
+          ['provider', 'auth', 'schema', 'expired', 'timeout'].includes(e?.message) ||
           /^HTTP \d{3}$/.test(e?.message)
             ? e.message
             : 'network';
@@ -286,7 +335,11 @@ export default function quotaGuard(pi) {
               ? 5 * MINUTE
               : Math.min(5 * MINUTE, 15000 * 2 ** Math.min(5, s.fail - 1))),
         );
+        // Retain a sanitized diagnostic, never the request, response or token.
+        s.d.lastFailure = { at: Date.now(), code: s.errorCode };
+        const locked = !!s.d.lock;
         pause(s, 'readFail');
+        if (locked) record(s);
       } finally {
         clearTimeout(timeout);
         s.pending = null;
@@ -319,9 +372,11 @@ export default function quotaGuard(pi) {
       id: c.sessionManager.getSessionId(),
       q: null,
       err: '',
+      lastActive: Date.now(),
       tried: 0,
       until: 0,
       fail: 0,
+      limits: thresholds(),
     });
     if (
       !/^[a-zA-Z0-9_-]{1,120}$/.test(a.id) ||
@@ -332,6 +387,7 @@ export default function quotaGuard(pi) {
     }
     try {
       a.d = readState(c);
+      a.limits = thresholds(a.d?.limits);
     } catch {
       a.bad = true;
       a.d = { enabled: true, lock: 'badState' };
@@ -343,6 +399,15 @@ export default function quotaGuard(pi) {
       exposeTool(false);
       return;
     }
+    // V0.2.0 could hide a later low reading behind a query failure.
+    if (
+      transient(a.d.lock) &&
+      a.d.last &&
+      (a.d.last.blocked === undefined ? a.d.last.min <= 10 : risk(a.d.last, a.limits) === 3)
+    ) {
+      a.d.lock = 'low';
+      record(a, L.pauseEvent + L.low);
+    }
     monitor(a);
   }
   function monitor(a) {
@@ -352,6 +417,13 @@ export default function quotaGuard(pi) {
       return;
     }
     a.timer = setInterval(() => {
+      if (a.dead || a.bad) return;
+      if (!a.c.isIdle()) a.lastActive = Date.now();
+      if (Date.now() - a.lastActive >= IDLE_MS) {
+        a.sleeping = true;
+        show(a);
+        return;
+      }
       void refresh(a);
     }, INTERVAL);
     a.timer.unref?.();
@@ -372,10 +444,17 @@ export default function quotaGuard(pi) {
   pi.on('input', async (e, c) => {
     if (!valid(c)) return;
     const a = s;
-    if (!a.d.lock) await refresh(a);
+    a.lastActive = Date.now();
+    // Only check a new, interactive submission. Never re-send a blocked draft.
+    if (!hard(a) && (!a.d.lock || e.source === 'interactive')) await refresh(a);
     if (a.dead || a.d.lock || expired(a.q)) {
       if (e.source === 'interactive' && !c.ui.getEditorText?.()) c.ui.setEditorText(e.text);
-      c.ui.notify(L.blocked, 'warning');
+      c.ui.notify(
+        !a.dead && transient(a.d.lock)
+          ? L.tempBlocked + (a.until > Date.now() ? ' · ' + L.retry + time(a.until) : '')
+          : L.blocked,
+        'warning',
+      );
       return { action: 'handled' };
     }
   });
@@ -391,6 +470,7 @@ export default function quotaGuard(pi) {
   pi.on('turn_start', async (_, c) => {
     if (!valid(c)) return;
     const a = s;
+    a.lastActive = Date.now();
     if (!a.d.lock) await refresh(a);
     if (a.dead || a.d.lock || expired(a.q)) c.abort();
   });
@@ -401,7 +481,7 @@ export default function quotaGuard(pi) {
       return;
     }
     const guidance = s.wrapSaved ? L.finish : L.wrap;
-    if (s.q?.min <= WRAP)
+    if (level(s) === 2)
       return {
         messages: [
           ...e.messages,
@@ -414,7 +494,7 @@ export default function quotaGuard(pi) {
       };
   });
   pi.on('tool_call', (e, c) => {
-    if (valid(c) && s.wrapSaved && s.q?.min <= WRAP)
+    if (valid(c) && s.wrapSaved && level(s) === 2)
       return { block: true, terminate: true, reason: L.wrapped };
     if (valid(c) && s.d.lock && e.toolName !== 'qg_checkpoint')
       return { block: true, terminate: true, reason: L.wait };
@@ -440,6 +520,7 @@ export default function quotaGuard(pi) {
         pause(a, 'modelLimit');
       else record(a, L.modelError);
     } else record(a, L.ended + clean(e.message?.stopReason, 25));
+    a.lastActive = Date.now();
     if (!a.d.lock) await refresh(a);
     if (
       !a.dead &&
@@ -477,17 +558,17 @@ export default function quotaGuard(pi) {
     async execute(_id, p, _signal, _update, c) {
       if (!valid(c)) throw Error(L.inactive);
       s.d.memo = { at: Date.now(), ...Object.fromEntries(fields.map((f) => [f, clean(p[f])])) };
-      if (s.q?.min <= WRAP) s.wrapSaved = true;
+      if (level(s) === 2) s.wrapSaved = true;
       record(s, L.savedEvent);
       if (s.bad) throw Error(L.saveError);
       return {
-        content: [{ type: 'text', text: L.saved + (s.q?.min <= WRAP ? L.awaitUser : '') }],
+        content: [{ type: 'text', text: L.saved + (level(s) === 2 ? L.awaitUser : '') }],
         details: {},
       };
     },
   });
   pi.registerCommand('qguard', {
-    description: 'Quota guard / 额度保护 · on | status | lang | check | pause | resume | off',
+    description: 'Quota guard / 额度保护 · on | stats | limits | lang | check | pause | resume | off',
     async handler(args, c) {
       if (c.mode !== 'tui') {
         c.ui.notify(L.tui, 'warning');
@@ -497,6 +578,7 @@ export default function quotaGuard(pi) {
       const a = s,
         cmd = args.trim() || 'status';
       const say = (m, t = 'info') => c.ui.notify(m, t);
+      a.lastActive = Date.now();
       if (/^lang(?:\s|$)/.test(cmd)) {
         const lang = cmd.slice(4).trim().toLowerCase();
         if (!lang) return say(L.language + ' (' + language + ') · ' + L.langHelp);
@@ -523,7 +605,31 @@ export default function quotaGuard(pi) {
         if (!a.bad) monitor(a);
         await a.pending;
       } else if (!active()) return say(L.offNotice);
-      else if (cmd === 'off') {
+      else if (/^limits(?:\s|$)/.test(cmd)) {
+        const parts = cmd.split(/\s+/);
+        if (parts.length === 1) return say(limitText(a) + '\n' + L.limitHelp);
+        if (!c.isIdle()) return say(L.idle, 'warning');
+        let next;
+        try {
+          if (parts.length === 2 && parts[1] === 'reset') next = thresholds();
+          else {
+            const name = parts[1] === '5h' ? 'five' : parts[1] === 'week' ? 'week' : null;
+            if (!name || parts.length !== 5 || parts.slice(2).some((p) => !/^\d{1,3}$/.test(p)))
+              throw Error();
+            next = thresholds({ ...a.limits, [name]: parts.slice(2).map(Number) });
+          }
+        } catch {
+          return say(L.limitHelp, 'warning');
+        }
+        if (!(await c.ui.confirm(L.setLimits, limitText({ ...a, limits: next })))) return;
+        if (a.dead || a.bad) return;
+        a.limits = next;
+        a.d.limits = next;
+        record(a, limitText(a));
+        if (!expired(a.q) && level(a) === 3) pause(a, 'low');
+        show(a);
+        return say(limitText(a));
+      } else if (cmd === 'off') {
         if (!(await c.ui.confirm(L.disable, L.offBody))) return;
         if (a.dead) return;
         a.d.enabled = false;
@@ -541,11 +647,23 @@ export default function quotaGuard(pi) {
       else if (cmd === 'resume') {
         if (!a.d.lock) return say(L.notPaused);
         if (!c.isIdle()) return say(L.waitTurn, 'warning');
+        const before = a.d.lock;
         await refresh(a, true);
-        if (a.dead || a.bad || expired(a.q) || !(a.q?.min > STOP) || Date.now() - a.q.at > 15000)
+        if (a.dead) return;
+        if (!a.d.lock) return say(L.recovered);
+        if (transient(a.d.lock)) return say(L.tempBlocked, 'warning');
+        if (before !== a.d.lock) return say(L.stale, 'warning');
+        if (a.dead || a.bad || expired(a.q) || level(a) === 3 || Date.now() - a.q.at > 15000)
           return say(L.locked, 'warning');
         if (!(await c.ui.confirm(L.unlock, format(a.q, true) + L.unlockBody))) return;
-        if (a.dead || a.bad || expired(a.q) || a.q.min <= STOP || Date.now() - a.q.at > 60000)
+        if (
+          a.dead ||
+          a.bad ||
+          before !== a.d.lock ||
+          expired(a.q) ||
+          level(a) === 3 ||
+          Date.now() - a.q.at > 60000
+        )
           return say(L.stale, 'warning');
         a.d.lock = '';
         record(a, L.resumed);
@@ -554,14 +672,31 @@ export default function quotaGuard(pi) {
         const prompt = L.resumeStart + a.id + L.resumeEnd;
         if (!c.ui.getEditorText()) c.ui.setEditorText(prompt);
         return say(L.unlocked);
-      } else if (!['on', 'status'].includes(cmd)) return say(L.usage);
+      } else if (!['on', 'status', 'stats'].includes(cmd)) return say(L.usage);
+      if (a.dead) return;
+      if (
+        (cmd === 'status' || cmd === 'stats') &&
+        (a.sleeping ||
+          Date.now() - a.tried >= (cmd === 'stats' ? MINUTE : IDLE_MS) ||
+          transient(a.d.lock) ||
+          expired(a.q))
+      )
+        await refresh(a);
       if (a.dead) return;
       show(a);
+      const failure = a.d.lastFailure;
       say(
         [
           a.d.lock ? L.pausePrefix + lockLabel(a.d.lock) : L.enabled,
           format(a.q, true),
+          a.q ? statsText(a) : L.noStats,
+          cmd === 'stats' ? L.accountScope : '',
+          cmd === 'stats' ? limitText(a, true) : '',
           a.err,
+          transient(a.d.lock) ? L.tempHelp : '',
+          finite(failure?.at)
+            ? L.lastFailure + time(failure.at) + ' · ' + describeError({ message: failure.code })
+            : '',
           a.until > Date.now() ? L.retry + time(a.until) : '',
           '.pi/quota-guard/' + a.id + '/CHECKPOINT.md',
           L.guide,
