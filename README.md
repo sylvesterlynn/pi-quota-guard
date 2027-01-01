@@ -2,7 +2,7 @@
 
 **Keep your place when Codex quota runs low.** See available usage windows in the Pi footer, save a local handoff and decide when to resume.
 
-[简体中文说明](./README.zh-CN.md) · 在 Pi 内执行 `/qguard lang zh`，再执行 `/qguard on`。余额恢复后由你确认继续。
+[简体中文说明](./README.zh-CN.md) · [npm package](https://www.npmjs.com/package/pi-quota-guard) · 在 Pi 内执行 `/qguard lang zh`，再执行 `/qguard on`。余额恢复后由你确认继续。
 
 Example footer with simulated readings
 
@@ -19,10 +19,10 @@ This community extension is for Pi's interactive terminal and the **openai-codex
 Use Node.js 22.19 or newer. Tested with Pi 1.12.0 and simulated provider responses. The extension has no runtime dependencies outside Node and its Pi host.
 
 ```sh
-pi -e git:github.com/sylvesterlynn/pi-quota-guard
+pi -e npm:pi-quota-guard
 ```
 
-To install persistently from GitHub, run `pi install git:github.com/sylvesterlynn/pi-quota-guard` in a shell, then restart Pi. For a local checkout use `pi -e ./index.js` in the package folder. After an npm release, `pi install npm:pi-quota-guard` will also be available. Keep only one installation active.
+To install persistently, run `pi install npm:pi-quota-guard` in a shell, then restart Pi. For a GitHub installation use `pi install git:github.com/sylvesterlynn/pi-quota-guard`; for a local checkout use `pi -e ./index.js` in the package folder. Keep only one installation active.
 
 1. In Pi, check the provider with `/model`. Use the official `openai-codex` OAuth login.
 2. Run `/qguard on` in a trusted working directory. Review the data notice. Each new session starts with the guard off.
@@ -82,6 +82,6 @@ Unsupported configurations include the native `openai` login, API keys, custom b
 
 ## Development
 
-From the full source directory, run `npm run verify` for offline tests and an npm file-list check. To remove a GitHub installation, run `pi remove git:github.com/sylvesterlynn/pi-quota-guard`. Local records are retained.
+From the full source directory, run `npm run verify` for offline tests and an npm file-list check. To remove an npm installation, run `pi remove npm:pi-quota-guard`; for a GitHub installation use `pi remove git:github.com/sylvesterlynn/pi-quota-guard`. Local records are retained.
 
 [Pi extensions](https://docs.earendil.com/pi/latest/extensions) · [Pi packages](https://docs.earendil.com/pi/latest/packages) · [MIT license](./LICENSE)

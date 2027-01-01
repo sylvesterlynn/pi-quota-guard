@@ -1,6 +1,6 @@
 # Pi Quota Guard · Pi 额度保护
 
-[English](./README.md)
+[English](./README.md) · [npm 包页面](https://www.npmjs.com/package/pi-quota-guard)
 
 在 Pi 底部查看 Codex 当前账户的剩余额度。通过 `/qguard stats` 查看每小时平均消耗、周额度日均消耗与本周预计耗尽时间。额度较低时提醒模型保存交接，进入暂停状态后由你决定何时继续。以下为模拟读数。
 
@@ -14,19 +14,19 @@ Pro | 周剩余 58%
 
 ## 从 0.2.x 升级
 
-先退出使用旧版的 Pi 进程。若按本地目录安装，运行 `pi list` 确认原路径，备份原插件目录后将解压出的新版文件复制到该目录。确认新版 index.js、i18n.js、quota.js、stats.js 和 package.json 在同一层。无须再安装一个副本，也不要删除项目内的 .pi/quota-guard 或历史会话。若只用 -e 临时加载，改用新版 index.js 路径和 --resume。回到原项目恢复原会话，运行 `/qguard check` 检查。原来仅因 readFail 或 waiting 暂停的会话，在取得适用窗口的安全读数后自动解除临时暂停。若旧记录里最后一次可用额度已经低至 10% 或以下，请再手动解锁。
+先退出使用旧版的 Pi 进程。若通过 Pi 包安装，运行 `pi list` 核对旧来源，移除旧安装后再安装 npm 版本，避免同时加载两个版本。若按本地目录安装，运行 `pi list` 确认原路径，备份原插件目录后将解压出的新版文件复制到该目录。确认新版 index.js、i18n.js、quota.js、stats.js 和 package.json 在同一层。无须再安装一个副本，也不要删除项目内的 .pi/quota-guard 或历史会话。若只用 -e 临时加载，改用新版 index.js 路径和 --resume。回到原项目恢复原会话，运行 `/qguard check` 检查。原来仅因 readFail 或 waiting 暂停的会话，在取得适用窗口的安全读数后自动解除临时暂停。若旧记录里最后一次可用额度已经低至 10% 或以下，请再手动解锁。
 
 ## 安装和试用
 
 需要 Node.js 22.19 或更高版本。验证环境为 Pi 1.12.0、Node 24.24.0 和模拟用量数据。无需另装运行依赖。
 
-可从 GitHub 临时试用；以下命令只为本次启动加载扩展。
+已发布到 npm，可从 npm 临时试用；以下命令只为本次启动加载扩展。
 
 ```powershell
-pi -e git:github.com/sylvesterlynn/pi-quota-guard
+pi -e npm:pi-quota-guard
 ```
 
-长期使用可在 PowerShell 执行 `pi install git:github.com/sylvesterlynn/pi-quota-guard`，然后重启 Pi。源码试用可在解压目录执行 `pi -e ./index.js`。npm 发布后也可使用 `pi install npm:pi-quota-guard`。只保留一个版本，以免重复注册命令和查询。源码目录下可执行 `npm run verify` 检查打包清单并运行离线测试。
+长期使用可在 PowerShell 执行 `pi install npm:pi-quota-guard`，然后重启 Pi。GitHub 备用安装方式为 `pi install git:github.com/sylvesterlynn/pi-quota-guard`；源码试用可在解压目录执行 `pi -e ./index.js`。只保留一个版本，以免重复注册命令和查询。源码目录下可执行 `npm run verify` 检查打包清单并运行离线测试。
 
 在 Pi 中用 `/model` 核对当前提供商，接着逐条输入以下命令。
 
@@ -103,4 +103,4 @@ pi -e git:github.com/sylvesterlynn/pi-quota-guard
 
 交接位于项目的 `.pi/quota-guard/<会话ID>/` 下。请把 `.pi/quota-guard/` 排除在 Git 提交之外。CHECKPOINT.md 供阅读，state.json 保存状态。最近 16 条事件可能包括工具名和直接写入或编辑的路径。模型撰写的目标、已完成事项、涉及文件、验证结果、运行作业和下一步可能缺漏或过期，可能包含项目敏感信息。共享或让模型读取前请检查。恢复时核对文件、日志和运行中的作业，避免重复执行。扩展不会备份原文件或求解器内存。
 
-暂不支持原生 `openai` 登录、API Key、自定义服务地址、虚拟路由模型、不保存会话或非交互模式。切换到不支持的提供商后，请选回受支持的模型或人工停用。卸载 GitHub 版本可执行 `pi remove git:github.com/sylvesterlynn/pi-quota-guard`，交接记录会保留。
+暂不支持原生 `openai` 登录、API Key、自定义服务地址、虚拟路由模型、不保存会话或非交互模式。切换到不支持的提供商后，请选回受支持的模型或人工停用。卸载 npm 版本可执行 `pi remove npm:pi-quota-guard`；GitHub 版本可执行 `pi remove git:github.com/sylvesterlynn/pi-quota-guard`。交接记录会保留。
