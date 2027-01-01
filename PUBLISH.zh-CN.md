@@ -1,20 +1,20 @@
 # 从本地插件到 Pi Packages
 
-这份说明写给维护者。源码可直接本地运行；GitHub 仓库为 https://github.com/sylvesterlynn/pi-quota-guard ，npm 包页面为 https://www.npmjs.com/package/pi-quota-guard ，当前已发布版本为 `0.3.0`。使用说明见 README.zh-CN.md。以下命令使用 Windows PowerShell。
+这份说明写给维护者。源码可直接本地运行；GitHub 仓库为 https://github.com/sylvesterlynn/pi-quota-guard ，npm 包页面为 https://www.npmjs.com/package/pi-quota-guard ，当前已发布版本为 `0.3.2`。使用说明见 README.zh-CN.md。以下命令使用 Windows PowerShell。
 
 ## 1. 了解发布路径
 
-扩展入口为 index.js，语言表为 i18n.js，额度判断和统计分别为 quota.js、stats.js，请把四个文件放在一起。package.json 中的 `pi.extensions` 声明入口，`keywords` 含 `pi-package`，已在 npm 公开发布，具备被 [Pi Packages](https://pi.dev/packages) 发现的条件。目录索引与 npm 发布分开进行，没有承诺的上架时限。
+扩展入口为 index.js，语言表为 i18n.js，额度判断和统计分别为 quota.js、stats.js，请把四个文件放在一起。package.json 中的 `pi.extensions` 声明入口，`keywords` 含 `pi-package`，已在 npm 公开发布（当前 latest 为 0.3.2），具备被 [Pi Packages](https://pi.dev/packages) 发现的条件。目录索引与 npm 发布分开进行，没有承诺的上架时限。
 
-当前 npm 包名为 `pi-quota-guard`，最新发布版本为 `0.3.0`，许可证为 MIT，署名为 Pi Quota Guard contributors。若要调整许可，请同步编辑 LICENSE 和 package.json。仓库地址和 npm 页面已填写；npm 发布关联维护者的 npm 账号。
+当前 npm 包名为 `pi-quota-guard`，最新发布版本为 `0.3.2`。许可证为 MIT，署名为 Pi Quota Guard contributors。若要调整许可，请同步编辑 LICENSE 和 package.json。仓库地址和 npm 页面已填写；npm 发布关联维护者的 npm 账号。
 
 ## 2. 本地验收
 
 假设 ZIP 保存在 Downloads，解压到独立目录。若已解压，直接进入包含 package.json 的文件夹即可。
 
 ```powershell
-Expand-Archive -LiteralPath "$HOME\Downloads\pi-quota-guard-v0.3.0.zip" -DestinationPath "$HOME\pi-tools"
-Set-Location "$HOME\pi-tools\pi-quota-guard-v0.3.0"
+Expand-Archive -LiteralPath "$HOME\Downloads\pi-quota-guard-v0.3.2.zip" -DestinationPath "$HOME\pi-tools"
+Set-Location "$HOME\pi-tools\pi-quota-guard-v0.3.2"
 node --version
 npm --version
 pi --version
@@ -22,12 +22,12 @@ npm run verify
 pi list
 ```
 
-无需先 npm install。verify 运行 37 项离线测试，检查 npm 包只含 9 个指定文件。命令报错时先排查再继续。若已加载旧版，用 `pi config` 暂时关闭，或在原会话中先执行 `/qguard off`，退出后用 `pi remove` 加上 `pi list` 中显示的旧安装来源。保留原始文件，避免两个版本同时注册 /qguard。
+无需先 npm install。verify 运行 56 项离线测试，检查 npm 包只含 9 个指定文件。命令报错时先排查再继续。若已加载旧版，用 `pi config` 暂时关闭，或在原会话中先执行 `/qguard off`，退出后用 `pi remove` 加上 `pi list` 中显示的旧安装来源。保留原始文件，避免两个版本同时注册 /qguard。
 
 在一个可写、可信任、无敏感资料的测试目录启动扩展。使用绝对路径便于把测试记录留在源码目录之外。
 
 ```powershell
-$ext = "$HOME\pi-tools\pi-quota-guard-v0.3.0\index.js"
+$ext = "$HOME\pi-tools\pi-quota-guard-v0.3.2\index.js"
 $demo = Join-Path $env:TEMP ("qguard-" + [guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $demo | Out-Null
 Push-Location $demo
@@ -42,15 +42,14 @@ Pop-Location
 3. 可选的真实模型测试会消耗用量。请模型执行一个小任务并调用 qg_checkpoint，检查 /qguard 显示的交接路径。再次暂停并 /reload，核对暂停状态和语言。完成后 /qguard off。
 4. 出现登录错误、查询失败或与官方明显不一致时，先停止发布，记录操作系统、Pi 版本、提供商名和简短错误。不要分享 auth.json、访问令牌、账户标识或完整请求日志。
 
-本地验证记录为 Linux、Node 24.24.0、npm 11.21.3、Pi 1.12.0。除离线测试外，还从 npm 打出的压缩包加载扩展，用模拟 OAuth、额度和模型流验证了模拟隔夜失败后读数 100% 和 58% 时清除临时暂停、中英文切换、工具记录、余额从 60% 降至 8%、重载保持暂停、恢复至 50% 后手动解锁。模拟 Pro 仅有周额度、12 小时消耗 10 个百分点和低额度暂停均已验证。另在 Windows、Node 24.13.0、npm 11.19.0、Pi 1.12.0 下通过 37 项离线测试与 npm 打包清单检查，并将本地目录注册为 Pi 包。尚未使用实际 ChatGPT 账号联调。
+本地验证记录为 Linux、Node 24.24.0、npm 11.21.3、Pi 1.12.0。除离线测试外，还从 npm 打出的压缩包加载扩展，用模拟 OAuth、额度和模型流验证了 12 秒查询超时期间正常调用工具并继续下一轮、超时后接收新消息、模拟隔夜失败后读数恢复至 100% 和 58%、中英文切换、工具记录、余额降至 8% 后继续调用模型、人工暂停后重载、在低余额时手动恢复。模拟 Pro 仅有周额度、12 小时消耗 10 个百分点和低额度继续工作均已验证。尚未使用实际 ChatGPT 账号和 Windows 联调。
 
 ## 3. npm 账号与发布状态
 
-`pi-quota-guard@0.3.0` 已通过 npm 手动发布。维护者在 [npm](https://www.npmjs.com/signup) 注册或登录，验证邮箱，按 [npm 官方说明](https://docs.npmjs.com/configuring-two-factor-authentication/) 开启双因素认证。自己在终端完成浏览器验证，无需将密码、验证码或令牌发给别人。
-
-后续版本发布前，在包含 package.json 的项目根目录执行：
+`pi-quota-guard@0.3.2` 已通过 npm 手动发布。维护者在 [npm](https://www.npmjs.com/signup) 注册或登录，验证邮箱，按 [npm 官方说明](https://docs.npmjs.com/configuring-two-factor-authentication/) 开启双因素认证。自己在终端完成浏览器验证，无需将密码、验证码或令牌发给别人。
 
 ```powershell
+Set-Location "$HOME\pi-tools\pi-quota-guard-v0.3.2"
 $registry = "https://registry.npmjs.org/"
 npm login --registry=$registry
 npm whoami --registry=$registry
@@ -61,7 +60,7 @@ npm view pi-quota-guard name version --registry=$registry
 
 ## 4. 后续版本的预演和正式发布
 
-`0.3.0` 已发布，同一版本号不能再次发布。更新 CHANGELOG.md 并提升版本号后，再执行以下步骤。先核对输出；dry-run 不会给包名占位，也不会完成公开发布。
+`0.3.2` 已发布，同一版本号不能再次发布。后续版本发布前再执行以下步骤。先核对输出；dry-run 不会给包名占位，也不会完成公开发布。
 
 ```powershell
 npm pkg get name version license keywords pi
@@ -89,7 +88,7 @@ pi -e "npm:$name"
 
 ## 6. 后续修订
 
-修复问题后编辑 CHANGELOG.md，运行 `npm version patch --no-git-tag-version` 升补丁版本，用 `npm run verify` 和发布预演检查后再发布。`0.3.0` 已发布，后续修订需使用更高版本号。以后若由 GitHub Actions 自动发布，可进一步使用 npm Trusted Publishing。
+修复问题后编辑 CHANGELOG.md，运行 `npm version patch --no-git-tag-version` 升补丁版本，用 `npm run verify` 和发布预演检查后再发布。`0.3.2` 已发布，后续修订需使用更高版本号。npm 上的 latest 标签已指向 0.3.2。以后若由 GitHub Actions 自动发布，可进一步使用 npm Trusted Publishing。
 
 ## 官方资料
 

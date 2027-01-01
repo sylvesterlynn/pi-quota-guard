@@ -137,12 +137,12 @@ test('未启用不查询，非 Codex 与非官方端点不查询', async (t) => 
   await x.cmd('on');
   assert.equal(x.calls, 0);
 });
-test('收尾提示、交接内容、敏感字段不落入工具事件', async (t) => {
+test('建议保存、交接内容、敏感字段不落入工具事件', async (t) => {
   const x = harness(t);
   x.body = sample(20, 88);
   await x.cmd('on');
-  assert.match(x.status, /收尾/);
-  assert.match(x.event('context', { messages: [] }).messages[0].content[0].text, /停止扩展/);
+  assert.match(x.status, /建议保存/);
+  await continues(x);
   x.event('tool_execution_start', { toolName: 'bash', args: { command: 'SECRET_TEXT' } });
   await x.tool.execute(
     'id',
@@ -154,35 +154,37 @@ test('收尾提示、交接内容、敏感字段不落入工具事件', async (t
   const md = fs.readFileSync(x.file, 'utf8');
   assert.match(md, /首次检查/);
   assert.doesNotMatch(md, /SECRET_TEXT|dummy|Bearer/);
-  assert.match(x.event('context', { messages: [] }).messages[0].content[0].text, /不再调用/);
+  await continues(x);
 });
-test('周额度低触发锁，加载原会话保持锁，用户拒绝时不恢复', async (t) => {
+test('周余额降至5%时只警告，手动暂停跨重载，低余额下自主恢复', async (t) => {
   const x = harness(t);
   await x.cmd('on');
   x.plus += 61000;
   x.body = sample(90, 5);
   await x.event('turn_end', { message: { stopReason: 'toolUse' }, toolResults: [{}] });
-  assert.equal(x.aborts, 1);
+  await tick();
+  assert.match(x.status, /周 5%.*紧急提醒/);
+  await continues(x);
+  await x.cmd('pause');
   assert.equal(x.event('tool_call', { toolName: 'write' }).block, true);
-  await x.cmd('resume');
-  assert.match(x.status, /暂停/);
-  x.body = sample(90, 70);
   x.event('session_start');
   await x.cmd('check');
-  assert.match(x.status, /暂停/);
+  assert.match(x.status, /已暂停/);
   x.answer = false;
   await x.cmd('resume');
-  assert.match(x.status, /暂停/);
+  assert.match(x.status, /已暂停/);
   x.answer = true;
   await x.cmd('resume');
   assert.match(x.draft, /CHECKPOINT/);
-  assert.doesNotMatch(x.status, /暂停/);
+  await continues(x);
 });
-test('HTTP 429 暂停，遵守 Retry-After，不记录服务端正文', async (t) => {
+test('用量接口 HTTP 429 只提醒，遵守 Retry-After，不记录服务端正文', async (t) => {
   const x = harness(t);
   x.fail = true;
   await x.cmd('on');
-  assert.match(x.status, /暂停.*429/);
+  assert.match(x.status, /额度未知.*429/);
+  assert.doesNotMatch(x.status, /暂停/);
+  assert.equal(await x.event('input', { source: 'interactive', text: 'continue' }), undefined);
   x.plus += 320000;
   await x.cmd('check');
   assert.equal(x.calls, 1);
@@ -261,23 +263,21 @@ test('Per-session language survives reload, including when paused', async (t) =>
   await x.cmd('lang auto');
   assert.match(x.status, /暂停/);
 });
-test('English wrap-up, stop, and manual recovery', async (t) => {
+test('English advisories never ask the model to stop or wait after a handoff', async (t) => {
   const x = harness(t, 'en');
   x.body = sample(19, 80);
   await x.cmd('on');
-  assert.match(x.status, /Wrap up/);
-  assert.match(x.event('context', { messages: [] }).messages[0].content[0].text, /qg_checkpoint/);
+  assert.match(x.status, /Consider saving/);
+  const result = await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
+  assert.equal(result.content[0].text, 'Handoff saved.');
+  await continues(x);
   x.plus += 61000;
   x.body = sample(5, 80);
   await x.cmd('check');
-  assert.match(x.status, /Paused/);
-  assert.equal((await x.event('input', { text: 'hello' })).action, 'handled');
-  x.plus += 61000;
-  x.body = sample(75, 80);
-  await x.cmd('resume');
-  assert.match(x.draft, /CHECKPOINT/);
+  assert.match(x.status, /Critical/);
+  await continues(x);
 });
-test('A missing window pauses in both languages and does not preserve a good reading as current', async (t) => {
+test('A missing window warns in both languages and does not preserve a good reading as current', async (t) => {
   const x = harness(t, 'zh');
   await x.cmd('on');
   x.plus += 61000;
@@ -333,24 +333,20 @@ test('manual pause takes precedence over an unresolved failed query', async (t) 
   assert.match(x.notes.at(-1), /人工暂停/);
   assert.equal((await x.event('input', { source: 'interactive', text: 'draft' })).action, 'handled');
 });
-test('failure then real low then high stays locked until confirmation', async (t) => {
+test('low balance after outage warns once per escalation and resets after recovery', async (t) => {
   const x = harness(t, 'en');
   x.fail = true;
   await x.cmd('on');
-  x.plus += 400000;
   x.fail = false;
-  x.body = sample(100, 4);
-  await x.cmd('check');
-  x.plus += 61000;
-  x.body = sample(100, 58);
-  await x.cmd('check');
-  assert.match(x.status, /Paused/);
-  assert.match(x.notes.at(-1), /Low remaining quota/);
-  x.answer = false;
-  await x.cmd('resume');
-  assert.match(x.status, /Paused/);
+  for (const n of [4, 3, 2, 58, 4]) {
+    x.plus += 400000;
+    x.body = sample(100, n);
+    await x.cmd('check');
+    await continues(x);
+  }
+  assert.equal(x.notes.filter((n) => n.includes('Critical quota warning')).length, 2);
 });
-test('idle polling sleeps and next input refreshes before model access', async (t) => {
+test('idle polling sleeps and next input refreshes in the background', async (t) => {
   const x = harness(t, 'en');
   await x.cmd('on');
   assert.equal(x.period, 300000);
@@ -360,10 +356,11 @@ test('idle polling sleeps and next input refreshes before model access', async (
   assert.match(x.status, /Idle/);
   x.body = sample(100, 58);
   assert.equal(await x.event('input', { source: 'interactive', text: 'next' }), undefined);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.match(x.status, /100%.*58%/);
   assert.equal(x.calls, 2);
 });
-test('active job still polls after 15 min and aborts at a turn boundary on failure', async (t) => {
+test('active job still polls after 15 min and continues at turn boundaries on failure', async (t) => {
   const x = harness(t);
   await x.cmd('on');
   x.c.isIdle = () => false;
@@ -372,31 +369,35 @@ test('active job still polls after 15 min and aborts at a turn boundary on failu
   x.timer();
   await x.cmd('check');
   assert.equal(x.calls, 2);
-  assert.match(x.status, /暂停/);
+  assert.doesNotMatch(x.status, /暂停/);
+  assert.match(x.status, /额度未知/);
+  assert.match(x.notes.join(' '), /工作继续，请留意用量/);
   await x.event('turn_end', { message: { stopReason: 'toolUse' }, toolResults: [{}] });
-  assert.equal(x.aborts, 1);
+  assert.equal(x.aborts, 0);
   x.networkDown = false;
   x.plus += 65000;
   await x.cmd('check');
   assert.doesNotMatch(x.status, /暂停/);
   assert.doesNotMatch(fs.readFileSync(x.file, 'utf8') + x.notes.join(' '), /do not log this secret/);
 });
-test('unavailable quota never uses an old high reading or sends a blocked draft', async (t) => {
+test('a query error neither intercepts input nor displays an old high reading', async (t) => {
   const x = harness(t);
   await x.cmd('on');
   x.plus += 65000;
   x.networkDown = true;
   const e = await x.event('input', { source: 'interactive', text: 'verify my results' });
-  assert.equal(e.action, 'handled');
+  assert.equal(e, undefined);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.match(x.status, /额度未知/);
+  assert.doesNotMatch(x.status, /77%/);
   x.networkDown = false;
   x.plus += 65000;
-  await x.cmd('resume');
-  assert.equal(x.draft, 'verify my results');
+  await x.cmd('check');
+  assert.equal(x.draft, '');
   assert.doesNotMatch(x.status, /暂停/);
-  assert.match(x.notes.at(-1), /临时暂停已解除/);
+  assert.match(x.status, /77%/);
 });
-test('a provider-reported model limit survives query failures and recovery', async (t) => {
+test('a provider-reported model limit does not add a local lock', async (t) => {
   const x = harness(t);
   await x.cmd('on');
   await x.event('turn_end', { message: { stopReason: 'error', errorMessage: 'usage_limit_reached' } });
@@ -406,8 +407,8 @@ test('a provider-reported model limit survives query failures and recovery', asy
   x.fail = false;
   x.plus += 400000;
   await x.cmd('check');
-  assert.match(x.status, /暂停/);
-  assert.match(x.notes.at(-1), /模型报告/);
+  await continues(x);
+  assert.match(x.notes.join(' '), /模型服务报告/);
 });
 test('idle repeated network errors avoid alert spam and preserve diagnostic after recovery', async (t) => {
   const x = harness(t, 'en');
@@ -420,7 +421,8 @@ test('idle repeated network errors avoid alert spam and preserve diagnostic afte
   x.plus += 300000;
   x.timer();
   await new Promise((r) => setImmediate(r));
-  assert.equal(x.notes.length, before);
+  assert.equal(x.notes.length, before + 1);
+  assert.match(x.notes.at(-1), /Work continues/);
   x.networkDown = false;
   x.plus += 3600000;
   await x.cmd('status');
@@ -497,18 +499,17 @@ test('Pro footer and summary omit 5h, observation survives an extension reload',
   x.plus += 61000;
   x.body = weekly(5, 'pro', at + 7 * day);
   await x.cmd('check');
-  assert.match(x.status, /Paused/);
-  x.plus += 61000;
-  x.body = weekly(60, 'pro', at + 7 * day);
-  await x.cmd('resume');
-  assert.match(x.draft, /CHECKPOINT/);
+  assert.match(x.status, /Critical/);
+  await continues(x);
 });
 test('limits command is session-persistent, validates input and cannot unlock a previous hold', async (t) => {
   const x = harness(t, 'en');
   x.body = sample(80, 11);
   await x.cmd('on');
   await x.cmd('limits week 28 20 12');
-  assert.match(x.status, /Paused/);
+  assert.match(x.status, /Critical/);
+  await continues(x);
+  await x.cmd('pause');
   x.event('session_start');
   await x.cmd('check');
   await x.cmd('limits');
@@ -630,7 +631,8 @@ test('statistics write failure does not block quota protection or normal work', 
   x.plus += 61000;
   x.body = weekly(3);
   await x.cmd('check');
-  assert.match(x.status, /Paused/);
+  assert.match(x.status, /Critical/);
+  await continues(x);
 });
 test('switching plan and window shape is safe for Plus and Pro', async (t) => {
   const x = harness(t);
@@ -645,5 +647,250 @@ test('switching plan and window shape is safe for Plus and Pro', async (t) => {
   x.body = weekly(60, 'plus');
   x.plus += 61000;
   await x.cmd('check');
-  assert.match(x.status, /暂停/);
+  assert.doesNotMatch(x.status, /暂停/);
+  assert.match(x.status, /额度未知/);
+});
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+function diskState(x, edit) {
+  const file = join(x.c.cwd, '.pi', 'quota-guard', 'local-test', 'state.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (edit) {
+    edit(data);
+    fs.writeFileSync(file, JSON.stringify(data));
+  }
+  return data;
+}
+async function continues(x) {
+  for (const source of ['interactive', 'extension', 'rpc'])
+    assert.equal(await x.event('input', { source, text: 'continue once' }), undefined);
+  assert.ok(x.event('before_agent_start', { systemPrompt: 'test' }).systemPrompt);
+  await x.event('turn_start');
+  assert.equal(x.event('context', { messages: [] }), undefined);
+  assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
+  assert.equal(x.event('tool_call', { toolName: 'qg_checkpoint' }), undefined);
+  x.c.hasPendingMessages = () => true;
+  await x.event('turn_end', { message: { stopReason: 'toolUse' }, toolResults: [{}] });
+  assert.equal(x.aborts, 0);
+  assert.equal(diskState(x).lock, '');
+}
+test('12 s timeout never delays input, turn boundaries or tools, even while pending', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  x.plus += 61000;
+  x.draft = 'another draft';
+  let fire, signal;
+  const timer = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = timer;
+  });
+  globalThis.setTimeout = (fn, ms, ...a) => {
+    if (ms === 12000) {
+      fire = fn;
+      return undefined;
+    }
+    return timer(fn, ms, ...a);
+  };
+  globalThis.fetch = async (_, opt) => {
+    signal = opt.signal;
+    return new Promise(() => {});
+  };
+  assert.equal(x.event('input', { source: 'interactive', text: 'first' }), undefined);
+  await tick();
+  assert.equal(signal.aborted, false);
+  assert.equal(x.event('turn_start'), undefined);
+  assert.equal(
+    x.event('turn_end', { message: { stopReason: 'toolUse' }, toolResults: [{}] }),
+    undefined,
+  );
+  await continues(x);
+  fire();
+  await tick();
+  assert.equal(signal.aborted, true);
+  assert.match(x.status, /额度未知.*查询超时/);
+  assert.equal(diskState(x).lastFailure.code, 'timeout');
+  assert.equal(x.notes.filter((n) => n.includes('工作继续')).length, 1);
+  await continues(x);
+  assert.equal(x.draft, 'another draft');
+  assert.doesNotMatch(x.status, /暂停/);
+});
+for (const lock of ['waiting', 'readFail'])
+  test('legacy ' + lock + ' clears on reload even if the endpoint is still down', async (t) => {
+    const x = harness(t);
+    await x.cmd('on');
+    diskState(x, (d) => {
+      d.lock = lock;
+      delete d.last;
+    });
+    x.networkDown = true;
+    x.event('session_start');
+    await continues(x);
+    await tick();
+    await continues(x);
+    assert.match(x.status, /额度未知/);
+    assert.equal(x.draft, '');
+  });
+test('migration clears old read errors even with previously low data', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  diskState(x, (d) => {
+    d.lock = 'readFail';
+    d.last = parseQuota(sample(8, 50));
+  });
+  x.networkDown = true;
+  x.event('session_start');
+  await tick();
+  await continues(x);
+});
+test('first reading unavailable, repeated retries and eventual recovery require no resume', async (t) => {
+  const x = harness(t);
+  x.networkDown = true;
+  await x.cmd('on');
+  await continues(x);
+  for (let i = 0; i < 5; i++) {
+    x.plus += 310000;
+    x.timer();
+    await tick();
+    await continues(x);
+  }
+  assert.equal(x.notes.filter((n) => n.includes('工作继续')).length, 1);
+  x.networkDown = false;
+  x.plus += 310000;
+  await x.event('turn_start');
+  await tick();
+  assert.match(x.status, /77%/);
+  assert.equal(x.draft, '');
+  await continues(x);
+});
+test('reset crossing during cooldown cannot reuse stale wrap instructions or block tools', async (t) => {
+  const x = harness(t);
+  x.body = sample(15, 80);
+  x.body.rate_limit.primary_window.reset_after_seconds = 10;
+  await x.cmd('on');
+  await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
+  x.plus += 11000;
+  await continues(x);
+  assert.match(x.status, /额度未知/);
+  assert.equal(x.calls, 1);
+});
+test('a user pause during low quota stays in force after network failure and can be lifted offline', async (t) => {
+  const x = harness(t);
+  x.body = sample(7, 61);
+  await x.cmd('on');
+  await x.cmd('pause');
+  x.networkDown = true;
+  x.plus += 61000;
+  await x.cmd('check');
+  assert.equal(diskState(x).lock, 'manual');
+  assert.equal(x.event('tool_call', { toolName: 'write' }).block, true);
+  const calls = x.calls;
+  await x.cmd('resume');
+  assert.equal(x.calls, calls);
+  await continues(x);
+});
+test('a late check from a disabled guard cannot affect a new session', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  x.plus += 65000;
+  let release;
+  globalThis.fetch = () =>
+    new Promise((r) => {
+      release = r;
+    });
+  x.event('turn_start');
+  await tick();
+  await x.cmd('off');
+  release(Response.json(sample(3, 10)));
+  await tick();
+  assert.equal(diskState(x).enabled, false);
+  assert.equal(diskState(x).lock, '');
+  assert.equal(x.aborts, 0);
+});
+test('temporary model throttling is not a permanent quota lock', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  await x.event('turn_end', {
+    message: { stopReason: 'error', errorMessage: 'Rate limit reached for requests per minute' },
+  });
+  await continues(x);
+});
+for (const lock of ['low', 'modelLimit', 'modelChange', 'diskFail', 'badState'])
+  test('upgrade removes automatic ' + lock + ' hold without restarting work', async (t) => {
+    const x = harness(t);
+    await x.cmd('on');
+    diskState(x, (d) => {
+      d.lock = lock;
+    });
+    x.body = sample(1, 1);
+    x.event('session_start');
+    await tick();
+    assert.equal(x.draft, '');
+    await continues(x);
+  });
+test('zero allowance and explicit server denial warn but add no local block', async (t) => {
+  const x = harness(t);
+  x.body = sample(0, 0);
+  await x.cmd('on');
+  assert.match(x.status, /紧急提醒/);
+  await continues(x);
+  x.body.rate_limit.allowed = false;
+  x.plus += 61000;
+  await x.cmd('check');
+  assert.match(x.status, /服务端报告/);
+  await continues(x);
+  assert.equal(x.event('cache_warming_decision'), undefined);
+});
+test('5h threshold ladder never aborts a live tool chain or changes prompt', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  x.c.isIdle = () => false;
+  const prompt = () => x.event('before_agent_start', { systemPrompt: 'test' }).systemPrompt;
+  const original = prompt();
+  for (const n of [30, 20, 10, 9, 0]) {
+    x.plus += 310000;
+    x.body = sample(n, 75);
+    x.timer();
+    await tick();
+    assert.equal(prompt(), original);
+    await continues(x);
+    const v = await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
+    assert.equal(v.content[0].text, '阶段交接已保存。');
+    await continues(x);
+  }
+  assert.equal(x.notes.filter((n) => n.includes('紧急提醒')).length, 1);
+});
+test('switching provider cannot stop work', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  x.c.model.provider = 'other';
+  x.event('model_select');
+  assert.match(x.status, /不支持/);
+  assert.equal(x.event('input', { text: 'go' }), undefined);
+  assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
+  x.event('turn_start');
+  assert.equal(x.aborts, 0);
+  assert.equal(x.calls, 1);
+});
+test('failed checkpoint writes cannot pause work', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  fs.rmSync(x.file);
+  fs.mkdirSync(x.file);
+  x.event('tool_execution_start', { toolName: 'write' });
+  assert.match(x.status, /写入失败/);
+  assert.equal(x.event('input', { text: 'go' }), undefined);
+  assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
+  x.event('turn_start');
+  assert.equal(x.aborts, 0);
+});
+test('damaged state leaves work untouched and is not overwritten', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  const f = join(x.c.cwd, '.pi', 'quota-guard', 'local-test', 'state.json');
+  fs.writeFileSync(f, '{');
+  x.event('session_start');
+  assert.equal(x.event('input', { text: 'go' }), undefined);
+  assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
+  x.event('turn_start');
+  assert.equal(x.aborts, 0);
+  assert.equal(fs.readFileSync(f, 'utf8'), '{');
 });
