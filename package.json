@@ -1,7 +1,7 @@
 {
   "name": "pi-quota-guard",
-  "version": "0.3.2",
-  "description": "Monitor Codex quotas, estimate weekly usage and save checkpoints for manual resume in Pi. English and 简体中文.",
+  "version": "0.4.0",
+  "description": "Monitor Codex quotas, estimate weekly usage and log progress without changing model tools or prompts in Pi. English and 简体中文.",
   "type": "module",
   "keywords": [
     "pi-package",

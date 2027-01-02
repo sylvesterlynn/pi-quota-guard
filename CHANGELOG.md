@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0]
+
+- Remove the model-facing checkpoint tool, system prompt changes and changes to the active tool set. Keep local event logs and legacy summaries.
+- A manual resume leaves the editor unchanged. All quota alerts remain advisory.
+- Add `/qguard-version` and `/qguard version` to report legacy tools and their source when available.
+
 ## [0.3.2]
 
 - All three thresholds now notify the user only. Low or zero quota, service errors and checkpoint failures never trigger a local pause. Removed the low-quota instruction to end the turn and the post-checkpoint tool block.

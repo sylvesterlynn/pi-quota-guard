@@ -108,10 +108,14 @@ function harness(t, lang = 'zh') {
   guard({
     appendEntry: (customType, data) => branch.push({ type: 'custom', customType, data }),
     on: (e, h) => (x.events[e] = h),
-    registerCommand: (_, o) => (x.cmd = (arg) => o.handler(arg, c)),
-    registerTool: (o) => (x.tool = o),
+    registerCommand: (name, o) => {
+      x[name === 'qguard' ? 'cmd' : 'version'] = (arg = '') => o.handler(arg, c);
+    },
+    getAllTools: () => x.registry || [],
+
+    registerTool: () => assert.fail('No model tools may be registered'),
     getActiveTools: () => x.tools,
-    setActiveTools: (t) => (x.tools = t),
+    setActiveTools: () => assert.fail('Cannot alter Pi tools'),
   });
   x.event = (e, data = {}) => x.events[e](data, c);
   x.event('session_start');
@@ -144,15 +148,9 @@ test('建议保存、交接内容、敏感字段不落入工具事件', async (t
   assert.match(x.status, /建议保存/);
   await continues(x);
   x.event('tool_execution_start', { toolName: 'bash', args: { command: 'SECRET_TEXT' } });
-  await x.tool.execute(
-    'id',
-    { goal: '测试', done: '首次检查', checks: '待复核', next: '继续' },
-    null,
-    null,
-    x.c,
-  );
+  x.event('tool_execution_end', { toolName: 'bash', isError: false });
   const md = fs.readFileSync(x.file, 'utf8');
-  assert.match(md, /首次检查/);
+  assert.match(md, /bash/);
   assert.doesNotMatch(md, /SECRET_TEXT|dummy|Bearer/);
   await continues(x);
 });
@@ -175,7 +173,7 @@ test('周余额降至5%时只警告，手动暂停跨重载，低余额下自主
   assert.match(x.status, /已暂停/);
   x.answer = true;
   await x.cmd('resume');
-  assert.match(x.draft, /CHECKPOINT/);
+  assert.equal(x.draft, '');
   await continues(x);
 });
 test('用量接口 HTTP 429 只提醒，遵守 Retry-After，不记录服务端正文', async (t) => {
@@ -234,7 +232,11 @@ test('Language switch keeps the pause and the original handoff', async (t) => {
   assert.equal(fs.existsSync(x.file), false);
   await x.cmd('on');
   assert.match(x.status, /剩余/);
-  await x.tool.execute('id', { goal: '旧摘要', next: 'check A' }, null, null, x.c);
+  diskState(x, (d) => {
+    d.memo = { at: Date.now(), goal: '旧摘要', next: 'check A' };
+  });
+  x.event('session_start');
+  await tick();
   await x.cmd('pause');
   await x.cmd('lang en');
   assert.match(x.status, /Paused/);
@@ -243,10 +245,10 @@ test('Language switch keeps the pause and the original handoff', async (t) => {
   assert.match(md, /Pi task handoff/);
   assert.match(md, /旧摘要/);
   assert.match(md, /Paused by user/);
-  assert.equal(x.calls, 1);
+  assert.equal(x.calls, 2);
   await x.cmd('resume');
-  assert.match(x.draft, /^Read /);
-  assert.match(x.event('before_agent_start', { systemPrompt: 'test' }).systemPrompt, /in English/);
+  assert.equal(x.draft, '');
+  assert.equal(x.event('before_agent_start', { systemPrompt: 'test' }), undefined);
   await x.cmd('lang auto');
   assert.match(x.status, /Week/);
 });
@@ -268,8 +270,7 @@ test('English advisories never ask the model to stop or wait after a handoff', a
   x.body = sample(19, 80);
   await x.cmd('on');
   assert.match(x.status, /Consider saving/);
-  const result = await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
-  assert.equal(result.content[0].text, 'Handoff saved.');
+  assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
   await continues(x);
   x.plus += 61000;
   x.body = sample(5, 80);
@@ -663,7 +664,7 @@ function diskState(x, edit) {
 async function continues(x) {
   for (const source of ['interactive', 'extension', 'rpc'])
     assert.equal(await x.event('input', { source, text: 'continue once' }), undefined);
-  assert.ok(x.event('before_agent_start', { systemPrompt: 'test' }).systemPrompt);
+  assert.equal(x.event('before_agent_start', { systemPrompt: 'test' }), undefined);
   await x.event('turn_start');
   assert.equal(x.event('context', { messages: [] }), undefined);
   assert.equal(x.event('tool_call', { toolName: 'write' }), undefined);
@@ -766,7 +767,7 @@ test('reset crossing during cooldown cannot reuse stale wrap instructions or blo
   x.body = sample(15, 80);
   x.body.rate_limit.primary_window.reset_after_seconds = 10;
   await x.cmd('on');
-  await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
+  x.event('tool_execution_start', { toolName: 'write', args: { path: 'paper/test.md' } });
   x.plus += 11000;
   await continues(x);
   assert.match(x.status, /额度未知/);
@@ -843,7 +844,7 @@ test('5h threshold ladder never aborts a live tool chain or changes prompt', asy
   const x = harness(t);
   await x.cmd('on');
   x.c.isIdle = () => false;
-  const prompt = () => x.event('before_agent_start', { systemPrompt: 'test' }).systemPrompt;
+  const prompt = () => x.event('before_agent_start', { systemPrompt: 'test' });
   const original = prompt();
   for (const n of [30, 20, 10, 9, 0]) {
     x.plus += 310000;
@@ -852,8 +853,9 @@ test('5h threshold ladder never aborts a live tool chain or changes prompt', asy
     await tick();
     assert.equal(prompt(), original);
     await continues(x);
-    const v = await x.tool.execute('id', { goal: 'go' }, null, null, x.c);
-    assert.equal(v.content[0].text, '阶段交接已保存。');
+    x.event('tool_execution_start', { toolName: 'write', args: { path: 'paper/summary.md' } });
+    x.event('tool_execution_end', { toolName: 'write', isError: false });
+    assert.match(fs.readFileSync(x.file, 'utf8'), /paper\/summary.md/);
     await continues(x);
   }
   assert.equal(x.notes.filter((n) => n.includes('紧急提醒')).length, 1);
@@ -893,4 +895,49 @@ test('damaged state leaves work untouched and is not overwritten', async (t) => 
   x.event('turn_start');
   assert.equal(x.aborts, 0);
   assert.equal(fs.readFileSync(f, 'utf8'), '{');
+});
+test('version works before enabling and reports the registered source of older tools', async (t) => {
+  const x = harness(t);
+  await x.cmd('version');
+  assert.match(x.notes.at(-1), /v0\.4\.0.*\n未检测到/);
+  x.registry = [{ name: 'qg_checkpoint', sourceInfo: { path: 'old-v031/index.js' } }];
+  await x.version();
+  assert.match(x.notes.at(-1), /检测到旧工具.*old-v031/);
+  x.event('session_start');
+  assert.match(x.notes.at(-1), /检测到旧工具/);
+  assert.equal(x.calls, 0);
+  assert.equal(fs.existsSync(x.file), false);
+});
+test('a historical waiting note never becomes an instruction or editor text at 20%', async (t) => {
+  const x = harness(t);
+  await x.cmd('on');
+  diskState(x, (d) => {
+    d.memo = { at: Date.now(), next: '额度允许且用户恢复后再写文件' };
+  });
+  x.body = sample(20, 65);
+  x.event('session_start');
+  await tick();
+  const prior = [{ role: 'user', content: '在paper下写摘要' }];
+  assert.equal(x.event('context', { messages: prior }), undefined);
+  assert.equal(prior.length, 1);
+  await continues(x);
+  await x.cmd('pause');
+  await x.cmd('resume');
+  assert.equal(x.draft, '');
+  assert.match(fs.readFileSync(x.file, 'utf8'), /旧版摘要.*仅供追溯/);
+  assert.match(diskState(x).memo.next, /额度允许/);
+  await continues(x);
+});
+test('thresholds and language do not alter the active tools or add a system prompt', async (t) => {
+  const x = harness(t);
+  x.tools = ['read', 'bash', 'edit', 'write'];
+  x.body = sample(20, 60);
+  await x.cmd('on');
+  for (const lang of ['en', 'zh']) {
+    await x.cmd('lang ' + lang);
+    await continues(x);
+    assert.deepEqual(x.tools, ['read', 'bash', 'edit', 'write']);
+  }
+  await x.cmd('off');
+  assert.deepEqual(x.tools, ['read', 'bash', 'edit', 'write']);
 });

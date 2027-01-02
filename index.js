@@ -8,6 +8,7 @@ import { parseQuota, thresholds, risk } from './quota.js';
 import { accountKey, sampleAccount } from './stats.js';
 export { parseQuota } from './quota.js';
 const expired = (q) => !q || [q.five, q.week].some((w) => w?.reset && w.reset <= Date.now());
+const VERSION = '0.4.0';
 const level = (a) => (expired(a.q) ? 0 : risk(a.q, a.limits));
 const MINUTE = 60000,
   INTERVAL = 5 * MINUTE;
@@ -342,11 +343,29 @@ export default function quotaGuard(pi) {
   let s;
   const active = () => s && !s.dead && s.d?.enabled;
   const valid = (c) => active() && s.id === c.sessionManager.getSessionId();
-  function exposeTool(on) {
-    const current = pi.getActiveTools();
-    if (on && !current.includes('qg_checkpoint')) pi.setActiveTools([...current, 'qg_checkpoint']);
-    if (!on && current.includes('qg_checkpoint'))
-      pi.setActiveTools(current.filter((x) => x !== 'qg_checkpoint'));
+  // Read-only diagnosis. Never change tools or disable other extensions.
+  function legacyTool() {
+    try {
+      const all = pi.getAllTools?.();
+      if (!Array.isArray(all)) return undefined;
+      return all.find((t) => t.name === 'qg_checkpoint') || null;
+    } catch {
+      return undefined;
+    }
+  }
+  function versionInfo(c, warnOnly = false) {
+    const old = legacyTool();
+    if (warnOnly && !old) return;
+    const origin = clean(old?.sourceInfo?.path, 1024);
+    const detail = old
+      ? [L.conflict, origin].filter(Boolean).join(' · ')
+      : old === null
+        ? L.noLegacy
+        : L.noScan;
+    c.ui.notify(
+      'Pi Quota Guard v' + VERSION + ' · ' + L.passive + '\n' + detail,
+      old ? 'warning' : 'info',
+    );
   }
   function start(c) {
     clear(s);
@@ -358,6 +377,7 @@ export default function quotaGuard(pi) {
       ?.data?.language;
     language = ['zh', 'en', 'auto'].includes(saved) ? saved : 'auto';
     L = strings[resolveLanguage(language)];
+    versionInfo(c, true);
     const a = (s = {
       c,
       id: c.sessionManager.getSessionId(),
@@ -373,7 +393,6 @@ export default function quotaGuard(pi) {
       !/^[a-zA-Z0-9_-]{1,120}$/.test(a.id) ||
       !fs.existsSync(path.join(c.cwd, '.pi', 'quota-guard', a.id, 'state.json'))
     ) {
-      exposeTool(false);
       return;
     }
     try {
@@ -382,13 +401,11 @@ export default function quotaGuard(pi) {
     } catch {
       a.bad = true;
       a.d = { enabled: false, lock: '' };
-      exposeTool(false);
       c.ui.notify(L.badNotice, 'error');
       show(a);
       return;
     }
     if (!a.d?.enabled) {
-      exposeTool(false);
       return;
     }
     if (a.d.lock && !paused(a)) {
@@ -400,7 +417,6 @@ export default function quotaGuard(pi) {
     monitor(a);
   }
   function monitor(a) {
-    exposeTool(true);
     if (!supported(a.c)) {
       a.unsupported = true;
       a.err = L.modelChange;
@@ -446,14 +462,8 @@ export default function quotaGuard(pi) {
       return { action: 'handled' };
     }
   });
-  pi.on('before_agent_start', (e, c) => {
-    if (!valid(c)) return;
-    if (paused(s)) {
-      c.abort();
-      return;
-    }
-    if (s.unsupported || s.bad) return;
-    return { systemPrompt: e.systemPrompt + '\n\n' + L.note };
+  pi.on('before_agent_start', (_, c) => {
+    if (valid(c) && paused(s)) c.abort();
   });
   pi.on('turn_start', (_, c) => {
     if (!valid(c)) return;
@@ -466,11 +476,10 @@ export default function quotaGuard(pi) {
     if (valid(c) && paused(s)) c.abort();
   });
   pi.on('tool_call', (e, c) => {
-    if (valid(c) && paused(s) && e.toolName !== 'qg_checkpoint')
-      return { block: true, terminate: true, reason: L.wait };
+    if (valid(c) && paused(s)) return { block: true, terminate: true, reason: L.wait };
   });
   pi.on('tool_execution_start', (e, c) => {
-    if (!valid(c) || e.toolName === 'qg_checkpoint') return;
+    if (!valid(c)) return;
     const name = clean(e.toolName, 48);
     const file = ['write', 'edit'].includes(name) ? ' ' + clean(e.args?.path, 110) : '';
     record(s, L.started + name + file);
@@ -505,45 +514,13 @@ export default function quotaGuard(pi) {
     )
       c.abort();
   });
-  pi.registerTool({
-    name: 'qg_checkpoint',
-    defaultActive: false,
-    get label() {
-      return L.label;
-    },
-    get description() {
-      return L.tool;
-    },
-    parameters: {
-      type: 'object',
-      properties: Object.fromEntries(
-        fields.map((f, i) => [
-          f,
-          {
-            type: 'string',
-            get description() {
-              return L.labels[i];
-            },
-          },
-        ]),
-      ),
-      required: fields,
-      additionalProperties: false,
-    },
-    async execute(_id, p, _signal, _update, c) {
-      if (!valid(c)) throw Error(L.inactive);
-      s.d.memo = { at: Date.now(), ...Object.fromEntries(fields.map((f) => [f, clean(p[f])])) };
-
-      record(s, L.savedEvent);
-      if (s.bad) throw Error(L.saveError);
-      return {
-        content: [{ type: 'text', text: L.saved }],
-        details: {},
-      };
-    },
+  pi.registerCommand('qguard-version', {
+    description: 'Quota Guard version and tool conflicts / 版本与旧工具排查',
+    handler: async (_, c) => versionInfo(c),
   });
   pi.registerCommand('qguard', {
-    description: 'Quota guard / 额度保护 · on | stats | limits | lang | check | pause | resume | off',
+    description:
+      'Quota guard / 额度保护 · version | on | stats | limits | lang | check | pause | resume | off',
     async handler(args, c) {
       if (c.mode !== 'tui') {
         c.ui.notify(L.tui, 'warning');
@@ -553,6 +530,7 @@ export default function quotaGuard(pi) {
       const a = s,
         cmd = args.trim() || 'status';
       const say = (m, t = 'info') => c.ui.notify(m, t);
+      if (cmd === 'version') return versionInfo(c);
       a.lastActive = Date.now();
       if (/^lang(?:\s|$)/.test(cmd)) {
         const lang = cmd.slice(4).trim().toLowerCase();
@@ -611,7 +589,6 @@ export default function quotaGuard(pi) {
         record(a, L.offEvent);
         clear(a);
         s = null;
-        exposeTool(false);
         if (a.bad) say(L.offTemp, 'warning');
         else say(L.stopped);
         return;
@@ -629,8 +606,6 @@ export default function quotaGuard(pi) {
         record(a, L.resumed);
         show(a);
         if (a.bad) return say(L.volatileResume, 'warning');
-        const prompt = L.resumeStart + a.id + L.resumeEnd;
-        if (!c.ui.getEditorText()) c.ui.setEditorText(prompt);
         return say(L.unlocked);
       } else if (!['on', 'status', 'stats'].includes(cmd)) return say(L.usage);
       if (a.dead) return;
@@ -644,7 +619,7 @@ export default function quotaGuard(pi) {
       const failure = a.d.lastFailure;
       say(
         [
-          paused(a) ? L.pausePrefix + L.manual : L.enabled,
+          'Pi Quota Guard v' + VERSION + ' · ' + (paused(a) ? L.pausePrefix + L.manual : L.enabled),
           format(expired(a.q) ? null : a.q, true),
           a.q ? statsText(a) : L.noStats,
           cmd === 'stats' ? L.accountScope : '',
